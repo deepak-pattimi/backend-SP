@@ -103,12 +103,36 @@ app.post('/api/admin/remote-action', async (req, res) => {
   res.json({ message: `Action ${action} sent successfully` });
 });
 
+// Helper to find an employee case-insensitively
+async function findEmployeeCaseInsensitive(id) {
+  if (!id) return null;
+  const cleanId = String(id).trim();
+  // 1. Direct match
+  let emp = await prisma.employee.findUnique({ where: { id: cleanId } });
+  if (emp) return emp;
+  
+  // 2. Uppercase match (standard format)
+  emp = await prisma.employee.findUnique({ where: { id: cleanId.toUpperCase() } });
+  if (emp) return emp;
+
+  // 3. Lowercase match
+  emp = await prisma.employee.findUnique({ where: { id: cleanId.toLowerCase() } });
+  if (emp) return emp;
+
+  // 4. Mongo insensitive mode
+  return await prisma.employee.findFirst({
+    where: { id: { equals: cleanId, mode: 'insensitive' } }
+  });
+}
+
 // Employee Auth
 app.post('/api/employees/login', async (req, res) => {
   const { employeeId, password } = req.body;
   try {
-    const emp = await prisma.employee.findUnique({ where: { id: employeeId } });
-    if (!emp || emp.password !== password) return res.status(401).json({ error: 'Invalid ID or Password' });
+    const emp = await findEmployeeCaseInsensitive(employeeId);
+    if (!emp || emp.password !== (password ? String(password).trim() : '')) {
+      return res.status(401).json({ error: 'Invalid ID or Password' });
+    }
     
     const sessionId = Date.now().toString() + Math.random().toString(36).substring(2);
 
@@ -136,8 +160,11 @@ app.post('/api/employees/login', async (req, res) => {
 app.post('/api/employees/change-password', async (req, res) => {
   const { employeeId, newPassword } = req.body;
   try {
+    const emp = await findEmployeeCaseInsensitive(employeeId);
+    if (!emp) return res.status(404).json({ error: 'Employee not found' });
+
     await prisma.employee.update({
-      where: { id: employeeId },
+      where: { id: emp.id },
       data: { password: newPassword, hasChangedPassword: true }
     });
     res.json({ message: 'Password updated successfully' });
@@ -149,10 +176,6 @@ app.post('/api/employees/change-password', async (req, res) => {
 // Get all employees
 app.get('/api/employees', async (req, res) => {
   const employees = await prisma.employee.findMany();
-  console.log(`[LOG] GET /api/employees requested. Fetched ${employees.length} employees.`);
-  employees.forEach(emp => {
-    console.log(`[EMP LOG] ID: ${emp.id} | Name: ${emp.name} | Monthly: ${emp.monthlySalary} | Daily: ${emp.dailySalary} | Hourly: ${emp.hourlySalary}`);
-  });
   res.json(employees);
 });
 
@@ -213,8 +236,10 @@ app.get('/api/leaves', async (req, res) => {
 // Get leave requests for a specific employee
 app.get('/api/leaves/employee/:employeeId', async (req, res) => {
   try {
+    const emp = await findEmployeeCaseInsensitive(req.params.employeeId);
+    const targetId = emp ? emp.id : req.params.employeeId;
     const leaves = await prisma.leaveRequest.findMany({
-      where: { employeeId: req.params.employeeId },
+      where: { employeeId: targetId },
       orderBy: { createdAt: 'desc' }
     });
     res.json(leaves);
@@ -228,10 +253,8 @@ app.post('/api/leaves', async (req, res) => {
   const { employeeId, startDate, endDate, reason, leaveType, duration } = req.body;
 
   try {
-    // Check if employee exists first
-    const employee = await prisma.employee.findUnique({
-      where: { id: employeeId }
-    });
+    // Check if employee exists first (case-insensitively)
+    const employee = await findEmployeeCaseInsensitive(employeeId);
 
     if (!employee) {
       return res.status(404).json({ error: 'Invalid Employee ID. Please check and try again.' });
@@ -239,7 +262,7 @@ app.post('/api/leaves', async (req, res) => {
 
     const leave = await prisma.leaveRequest.create({
       data: {
-        employeeId: employeeId,
+        employeeId: employee.id,
         startDate: new Date(startDate),
         endDate: new Date(endDate),
         leaveType: leaveType || 'FULL_DAY',
@@ -373,7 +396,6 @@ app.delete('/api/employees/:id', async (req, res) => {
 app.put('/api/employees/:id', async (req, res) => {
   const { id } = req.params;
   const { newId, name, email, role, password, monthlySalary } = req.body;
-  console.log(`[LOG] PUT /api/employees/${id} received body:`, req.body);
   try {
     const updateData = {};
     if (name !== undefined) updateData.name = name;
@@ -1022,7 +1044,7 @@ app.delete('/api/leaves/:id', async (req, res) => {
 app.get('/api/employees/:id', async (req, res) => {
   const { id } = req.params;
   try {
-    const employee = await prisma.employee.findUnique({ where: { id: id } });
+    const employee = await findEmployeeCaseInsensitive(id);
     if (!employee) return res.status(404).json({ error: 'Employee not found' });
     res.json({ name: employee.name, email: employee.email });
   } catch (err) {
@@ -1035,7 +1057,7 @@ app.get('/api/employees/:id', async (req, res) => {
 app.post('/api/employees/update-password', async (req, res) => {
   const { employeeId, oldPassword, newPassword } = req.body;
   try {
-    const employee = await prisma.employee.findUnique({ where: { id: employeeId } });
+    const employee = await findEmployeeCaseInsensitive(employeeId);
     if (!employee) return res.status(404).json({ error: 'Employee not found' });
     
     if (employee.password !== oldPassword) {
@@ -1043,7 +1065,7 @@ app.post('/api/employees/update-password', async (req, res) => {
     }
     
     await prisma.employee.update({
-      where: { id: employeeId },
+      where: { id: employee.id },
       data: { password: newPassword }
     });
     
