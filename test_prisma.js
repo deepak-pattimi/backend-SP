@@ -1,16 +1,7 @@
+require('dotenv').config({ quiet: true });
 const { PrismaClient } = require('@prisma/client');
 const prisma = new PrismaClient();
-
-async function main() {
-  try {
-    const admin = await prisma.admin.create({
-      data: { email: 'admin@sys.in', password: 'abc' }
-    });
-    console.log('Admin created:', admin);
-  } catch (err) {
-    console.error('Error:', err);
-  } finally {
-    await prisma.$disconnect();
-  }
-}
-main();
+prisma.$runCommandRaw({ ping: 1 })
+  .then(() => console.log('Database connection OK'))
+  .catch(() => { console.error('Database connection failed'); process.exitCode = 1; })
+  .finally(() => prisma.$disconnect());

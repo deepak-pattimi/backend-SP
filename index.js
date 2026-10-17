@@ -1,4 +1,6 @@
+require('dotenv').config({ path: require('path').join(__dirname, '.env'), quiet: true });
 const express = require('express');
+const { businessDate } = require('./business-date');
 const cors = require('cors');
 const { PrismaClient } = require('@prisma/client');
 const nodemailer = require('nodemailer');
@@ -6,6 +8,8 @@ const http = require('http');
 const { Server } = require('socket.io');
 
 const app = express();
+// Passwords must never leave the API, including nested employee relations.
+app.set('json replacer', require('./public-json').publicJson);
 const server = http.createServer(app);
 const io = new Server(server, {
   cors: {
@@ -41,6 +45,15 @@ const PORT = process.env.PORT || 3016;
 app.use(cors());
 app.use(express.json());
 
+app.get('/api/health', async (_req, res) => {
+  try {
+    await prisma.$runCommandRaw({ ping: 1 });
+    res.json({ status: 'ok', database: 'connected' });
+  } catch {
+    res.status(503).json({ status: 'unavailable', database: 'disconnected' });
+  }
+});
+
 // Real SMTP service setup
 const transporter = nodemailer.createTransport({
   host: process.env.SMTP_HOST,
@@ -52,9 +65,9 @@ const transporter = nodemailer.createTransport({
   },
 });
 
-transporter.verify().then(() => {
+if (process.env.SMTP_HOST && process.env.SMTP_USER) transporter.verify().then(() => {
   console.log('Real Email service connected and ready to send messages.');
-}).catch(console.error);
+}).catch(() => console.warn('SMTP verification failed. Check SMTP configuration.'));
 
 // APIs
 
@@ -159,6 +172,7 @@ app.post('/api/employees/login', async (req, res) => {
 
 app.post('/api/employees/change-password', async (req, res) => {
   const { employeeId, newPassword } = req.body;
+  if (typeof newPassword !== 'string' || newPassword.length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters' });
   try {
     const emp = await findEmployeeCaseInsensitive(employeeId);
     if (!emp) return res.status(404).json({ error: 'Employee not found' });
@@ -252,6 +266,12 @@ app.get('/api/leaves/employee/:employeeId', async (req, res) => {
 app.post('/api/leaves', async (req, res) => {
   const { employeeId, startDate, endDate, reason, leaveType, duration } = req.body;
 
+  if (!startDate || !endDate || !Number.isFinite(Date.parse(startDate)) ||
+      !Number.isFinite(Date.parse(endDate)) || new Date(endDate) < new Date(startDate) ||
+      !['FULL_DAY', 'HALF_DAY', 'HOURLY'].includes(leaveType || 'FULL_DAY')) {
+    return res.status(400).json({ error: 'Provide a valid leave type and date range.' });
+  }
+
   try {
     // Check if employee exists first (case-insensitively)
     const employee = await findEmployeeCaseInsensitive(employeeId);
@@ -320,6 +340,7 @@ app.get('/api/leaves/:id/approve', async (req, res) => {
   const { id } = req.params;
   const { status } = req.query; // 'APPROVED' or 'REJECTED'
   const finalStatus = status || 'APPROVED';
+  if (!['APPROVED', 'REJECTED'].includes(finalStatus)) return res.status(400).json({ error: 'Invalid leave status' });
   
   try {
     const leave = await prisma.leaveRequest.update({
@@ -353,6 +374,7 @@ app.get('/api/leaves/:id/approve', async (req, res) => {
 app.put('/api/leaves/:id', async (req, res) => {
   const { id } = req.params;
   const { status } = req.body;
+  if (!['APPROVED', 'REJECTED'].includes(status)) return res.status(400).json({ error: 'Invalid leave status' });
   try {
     const leave = await prisma.leaveRequest.update({
       where: { id: id },
@@ -416,16 +438,20 @@ app.put('/api/employees/:id', async (req, res) => {
       const oldEmp = await prisma.employee.findUnique({ where: { id } });
       if (!oldEmp) return res.status(404).json({ error: 'Employee not found' });
       
+      // MongoDB IDs are immutable. Move the employee and relations atomically.
       const newEmpData = { ...oldEmp, ...updateData, id: newId };
-      await prisma.employee.create({ data: newEmpData });
-      
-      await prisma.leaveRequest.updateMany({ where: { employeeId: id }, data: { employeeId: newId } });
-      await prisma.attendance.updateMany({ where: { employeeId: id }, data: { employeeId: newId } });
-      await prisma.activityLog.updateMany({ where: { employeeId: id }, data: { employeeId: newId } });
-      await prisma.appActivity.updateMany({ where: { employeeId: id }, data: { employeeId: newId } });
-      await prisma.liveTracking.updateMany({ where: { employeeId: id }, data: { employeeId: newId } });
-      
-      await prisma.employee.delete({ where: { id } });
+      await prisma.$transaction(async (tx) => {
+        if (await tx.employee.findUnique({ where: { id: newId } })) {
+          throw new Error('Employee ID already exists');
+        }
+        // Release the unique email before creating the replacement record.
+        await tx.employee.update({ where: { id }, data: { email: require('crypto').randomUUID() + '@migration.invalid' } });
+        await tx.employee.create({ data: newEmpData });
+        for (const model of ['leaveRequest', 'attendance', 'activityLog', 'appActivity', 'liveTracking']) {
+          await tx[model].updateMany({ where: { employeeId: id }, data: { employeeId: newId } });
+        }
+        await tx.employee.delete({ where: { id } });
+      });
       io.emit('data-update');
       return res.json(newEmpData);
     } else {
@@ -468,7 +494,7 @@ app.get('/api/telemetry/status/:employeeId/:sessionId', async (req, res) => {
 // Telemetry API for Desktop Agent
 app.post('/api/telemetry/heartbeat', async (req, res) => {
   const { employeeId, status, systemBootTime, reason, sessionId } = req.body;
-  const today = new Date().toISOString().split('T')[0];
+  const today = businessDate();
 
   try {
     // Check if a forced logout is pending or if the session is hijacked
@@ -577,7 +603,7 @@ app.post('/api/telemetry/heartbeat', async (req, res) => {
 // Temp Work Endpoint (Called from Frontend)
 app.post('/api/telemetry/temp-work', async (req, res) => {
   const { employeeId, reason } = req.body;
-  const today = new Date().toISOString().split('T')[0];
+  const today = businessDate();
 
   try {
     // 1. Log the activity
@@ -629,7 +655,7 @@ app.post('/api/telemetry/app', async (req, res) => {
   const { employeeId, appName, durationSec } = req.body;
   if (!employeeId || !appName || !durationSec) return res.status(400).json({ error: 'Missing data' });
   
-  const today = new Date().toISOString().split('T')[0];
+  const today = businessDate();
   try {
     const savedActivity = await prisma.appActivity.create({
       data: {
@@ -652,7 +678,7 @@ app.post('/api/telemetry/app', async (req, res) => {
 
 // Admin Live Tracking Dashboard API
 app.get('/api/attendance/live', async (req, res) => {
-  const today = new Date().toISOString().split('T')[0];
+  const today = businessDate();
   try {
     const employees = await prisma.employee.findMany();
     
@@ -706,7 +732,7 @@ app.get('/api/attendance/live', async (req, res) => {
 // Admin Detailed Timeline API
 app.get('/api/attendance/employee/:id', async (req, res) => {
   const { id } = req.params;
-  const dateStr = req.query.date || new Date().toISOString().split('T')[0];
+  const dateStr = req.query.date || businessDate();
   try {
     const employee = await prisma.employee.findUnique({ where: { id } });
     if (!employee) return res.status(404).json({ error: 'Not found' });
@@ -762,7 +788,7 @@ app.get('/api/attendance/employee/:id', async (req, res) => {
 
 // Admin Daily Attendance Log API
 app.get('/api/attendance/daily', async (req, res) => {
-  const dateStr = req.query.date || new Date().toISOString().split('T')[0];
+  const dateStr = req.query.date || businessDate();
   try {
     const employees = await prisma.employee.findMany();
     const attendances = await prisma.attendance.findMany({
@@ -813,61 +839,19 @@ app.get('/api/attendance/daily', async (req, res) => {
 // Admin Monthly Attendance Log API
 app.get('/api/attendance/monthly', async (req, res) => {
   const monthStr = req.query.month; // e.g. "2023-10"
-  if (!monthStr) return res.status(400).json({ error: 'Month parameter is required' });
+  if (typeof monthStr !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(monthStr)) return res.status(400).json({ error: 'A valid YYYY-MM month is required' });
 
   try {
-    const employees = await prisma.employee.findMany();
-    const attendances = await prisma.attendance.findMany({
-      where: { date: { startsWith: monthStr } },
-      orderBy: { date: 'asc' }
-    });
-
-    const appActivities = await prisma.appActivity.findMany({
-      where: { date: { startsWith: monthStr } }
-    });
-
-    const monthlyData = [];
-
-    const formatDuration = (secs) => {
-      if (secs < 60) return `${secs}s`;
-      const m = Math.floor(secs / 60);
-      if (m < 60) return `${m}m ${secs % 60}s`;
-      const h = Math.floor(m / 60);
-      return `${h}h ${m % 60}m`;
-    };
-
-    for (const att of attendances) {
-      const emp = employees.find(e => e.id === att.employeeId);
-      if (!emp) continue;
-
-      const appsForDay = appActivities.filter(a => a.employeeId === att.employeeId && a.date === att.date);
-      
-      const appMap = {};
-      for (const a of appsForDay) {
-        if (!appMap[a.appName]) appMap[a.appName] = 0;
-        appMap[a.appName] += a.durationSec;
-      }
-      
-      const appStrings = Object.entries(appMap)
-        .sort((a, b) => b[1] - a[1])
-        .map(([appName, duration]) => `${appName} (${formatDuration(duration)})`);
-      
-      const appUsageStr = appStrings.join(', ') || 'No app usage recorded';
-
-      monthlyData.push({
-        id: emp.id,
-        name: emp.name,
-        employeeId: emp.employeeId,
-        department: emp.department,
-        date: att.date,
-        clockIn: att.clockIn,
-        clockOut: att.clockOut,
-        systemBootTime: att.systemBootTime,
-        totalMinutes: att.totalMinutes,
-        appUsageStr: appUsageStr
-      });
-    }
-
+    const [employees, attendances, appActivities] = await Promise.all([
+      prisma.employee.findMany({ select: { id: true, name: true } }),
+      prisma.attendance.findMany({ where: { date: { startsWith: monthStr } }, orderBy: { date: 'asc' } }),
+      prisma.appActivity.groupBy({
+        by: ['employeeId', 'date', 'appName'],
+        where: { date: { startsWith: monthStr } },
+        _sum: { durationSec: true }
+      })
+    ]);
+    const monthlyData = require('./monthly-report').monthlyReport(employees, attendances, appActivities);
     res.json(monthlyData);
   } catch (err) {
     console.error('Failed to get monthly attendance', err);
@@ -929,7 +913,7 @@ app.post('/api/holidays/toggle', async (req, res) => {
 // Admin Monthly Salary Report API
 app.get('/api/salary/monthly', async (req, res) => {
   const monthStr = req.query.month; // e.g. "2026-08"
-  if (!monthStr) return res.status(400).json({ error: 'Month parameter is required' });
+  if (typeof monthStr !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(monthStr)) return res.status(400).json({ error: 'A valid YYYY-MM month is required' });
 
   try {
     const [year, month] = monthStr.split('-').map(Number);
@@ -1056,6 +1040,7 @@ app.get('/api/employees/:id', async (req, res) => {
 // Update password (requires old password)
 app.post('/api/employees/update-password', async (req, res) => {
   const { employeeId, oldPassword, newPassword } = req.body;
+  if (typeof newPassword !== 'string' || newPassword.length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters' });
   try {
     const employee = await findEmployeeCaseInsensitive(employeeId);
     if (!employee) return res.status(404).json({ error: 'Employee not found' });
@@ -1096,7 +1081,7 @@ setInterval(async () => {
         });
 
         // 2. Backdate ClockOut
-        const today = new Date().toISOString().split('T')[0];
+        const today = businessDate();
         const attendance = await prisma.attendance.findUnique({
           where: { employeeId_date: { employeeId: emp.employeeId, date: today } }
         });
@@ -1113,8 +1098,9 @@ setInterval(async () => {
 
     // Midnight Rollover Check (Check if it's 23:58 or 23:59 to close out the day)
     const now = new Date();
-    if (now.getHours() === 23 && now.getMinutes() >= 55) {
-      const today = now.toISOString().split('T')[0];
+    const timeParts = Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone: process.env.BUSINESS_TIMEZONE || 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(now).map(part => [part.type, part.value]));
+    if (Number(timeParts.hour) === 23 && Number(timeParts.minute) >= 55) {
+      const today = businessDate(now);
       const openAttendances = await prisma.attendance.findMany({
         where: { date: today, clockOut: null }
       });
@@ -1132,6 +1118,17 @@ setInterval(async () => {
   }
 }, 5 * 60 * 1000);
 
+app.use((err, _req, res, _next) => {
+  console.error('Request failed:', err.code || err.name);
+  res.status(err.status === 400 ? 400 : 500).json({ error: err.status === 400 ? 'Invalid request body' : 'Unable to complete request' });
+});
+
+server.on('error', (err) => {
+  console.error(err.code === 'EADDRINUSE' ? `Port ${PORT} is already in use.` : 'Server failed to start.');
+  process.exit(1);
+});
+
 server.listen(PORT, () => {
   console.log(`Server running on port ${PORT}`);
 });
+
