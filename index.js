@@ -1,4 +1,6 @@
 require('dotenv').config({ path: require('path').join(__dirname, '.env'), quiet: true });
+const fs = require('fs');
+const path = require('path');
 const express = require('express');
 const { businessDate } = require('./business-date');
 const cors = require('cors');
@@ -37,6 +39,11 @@ io.on('connection', (socket) => {
       }
     }
   });
+});
+
+// Fast lightweight health check for Desktop Agent connectivity testing
+app.get('/api/ping', (req, res) => {
+  res.json({ status: 'ok', time: Date.now() });
 });
 
 const prisma = new PrismaClient();
