@@ -157,7 +157,7 @@ app.post('/api/admin/remote-action', async (req, res) => {
   // Emit the action to the specific employee's socket
   io.to(socketId).emit('remote-action', { action });
   console.log(`Sent remote action '${action}' to Employee ${employeeId}`);
-  
+
   res.json({ message: `Action ${action} sent successfully` });
 });
 
@@ -168,7 +168,7 @@ async function findEmployeeCaseInsensitive(id) {
   // 1. Direct match
   let emp = await prisma.employee.findUnique({ where: { id: cleanId } });
   if (emp) return emp;
-  
+
   // 2. Uppercase match (standard format)
   emp = await prisma.employee.findUnique({ where: { id: cleanId.toUpperCase() } });
   if (emp) return emp;
@@ -191,20 +191,20 @@ app.post('/api/employees/login', async (req, res) => {
     if (!emp || emp.password !== (password ? String(password).trim() : '')) {
       return res.status(401).json({ error: 'Invalid ID or Password' });
     }
-    
+
     const sessionId = Date.now().toString() + Math.random().toString(36).substring(2);
 
     // Only emit force-logout and update tracking session if logging in from the Desktop Agent
     if (req.body.source === 'desktop') {
       io.emit('force-logout', { employeeId: emp.id, activeSessionId: sessionId });
-      
+
       await prisma.liveTracking.upsert({
         where: { employeeId: emp.id },
         update: { activeSessionId: sessionId, forceLogout: false },
-        create: { 
-          employeeId: emp.id, 
-          status: 'OFFLINE', 
-          activeSessionId: sessionId 
+        create: {
+          employeeId: emp.id,
+          status: 'OFFLINE',
+          activeSessionId: sessionId
         }
       });
     }
@@ -241,7 +241,7 @@ app.get('/api/employees', async (req, res) => {
 // Add employee
 app.post('/api/employees', async (req, res) => {
   const { name, email, monthlySalary } = req.body;
-  
+
   try {
     const existing = await prisma.employee.findUnique({ where: { email } });
     if (existing) {
@@ -253,12 +253,12 @@ app.post('/api/employees', async (req, res) => {
     const salaryMonthly = parseFloat(monthlySalary) || 0;
     const salaryDaily = Number((salaryMonthly / 24).toFixed(2));
     const salaryHourly = Number((salaryDaily / 8).toFixed(2));
-    
+
     const employee = await prisma.employee.create({
-      data: { 
-        id, 
-        name, 
-        email, 
+      data: {
+        id,
+        name,
+        email,
         password: tempPassword,
         monthlySalary: salaryMonthly,
         dailySalary: salaryDaily,
@@ -312,8 +312,8 @@ app.post('/api/leaves', async (req, res) => {
   const { employeeId, startDate, endDate, reason, leaveType, duration } = req.body;
 
   if (!startDate || !endDate || !Number.isFinite(Date.parse(startDate)) ||
-      !Number.isFinite(Date.parse(endDate)) || new Date(endDate) < new Date(startDate) ||
-      !['FULL_DAY', 'HALF_DAY', 'HOURLY'].includes(leaveType || 'FULL_DAY')) {
+    !Number.isFinite(Date.parse(endDate)) || new Date(endDate) < new Date(startDate) ||
+    !['FULL_DAY', 'HALF_DAY', 'HOURLY'].includes(leaveType || 'FULL_DAY')) {
     return res.status(400).json({ error: 'Provide a valid leave type and date range.' });
   }
 
@@ -342,7 +342,7 @@ app.post('/api/leaves', async (req, res) => {
     const formatDate = (d) => new Date(d).toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'short', day: 'numeric' });
     const formattedStart = formatDate(startDate);
     const formattedEnd = formatDate(endDate);
-    
+
     let durationText = `${formattedStart} ➔ ${formattedEnd}`;
     if (leaveType === 'HALF_DAY') {
       durationText = `${formattedStart} (Half Day - ${duration})`;
@@ -386,14 +386,14 @@ app.get('/api/leaves/:id/approve', async (req, res) => {
   const { status } = req.query; // 'APPROVED' or 'REJECTED'
   const finalStatus = status || 'APPROVED';
   if (!['APPROVED', 'REJECTED'].includes(finalStatus)) return res.status(400).json({ error: 'Invalid leave status' });
-  
+
   try {
     const leave = await prisma.leaveRequest.update({
       where: { id: id },
       data: { status: finalStatus },
       include: { employee: true }
     });
-    
+
     // Send email to the employee
     const mailOptions = {
       from: process.env.SMTP_USER,
@@ -401,11 +401,11 @@ app.get('/api/leaves/:id/approve', async (req, res) => {
       subject: `Leave Request ${finalStatus}`,
       text: `Hello ${leave.employee.name},\n\nYour leave request from ${new Date(leave.startDate).toLocaleDateString()} to ${new Date(leave.endDate).toLocaleDateString()} has been ${finalStatus}.\n\nBest regards,\nAdmin`
     };
-    
+
     transporter.sendMail(mailOptions)
       .then(() => console.log(`Notification email sent to ${leave.employee.email}`))
       .catch(console.error);
-    
+
     // Quick return for email link clicks
     io.emit('data-update');
     res.send(`<h1>Leave has been ${finalStatus}</h1><p>The employee has been notified.</p><script>setTimeout(() => window.close(), 3000)</script>`);
@@ -433,7 +433,7 @@ app.put('/api/leaves/:id', async (req, res) => {
       subject: `Leave Request ${status}`,
       text: `Hello ${leave.employee.name},\n\nYour leave request from ${new Date(leave.startDate).toLocaleDateString()} to ${new Date(leave.endDate).toLocaleDateString()} has been ${status}.\n\nBest regards,\nAdmin`
     };
-    
+
     transporter.sendMail(mailOptions).catch(console.error);
 
     io.emit('data-update');
@@ -469,7 +469,7 @@ app.put('/api/employees/:id', async (req, res) => {
     if (email !== undefined) updateData.email = email;
     if (role !== undefined) updateData.role = role;
     if (password !== undefined && password !== '') updateData.password = password;
-    
+
     if (monthlySalary !== undefined && monthlySalary !== '' && monthlySalary !== null) {
       const salaryMonthly = parseFloat(monthlySalary) || 0;
       const salaryDaily = Number((salaryMonthly / 24).toFixed(2));
@@ -479,38 +479,57 @@ app.put('/api/employees/:id', async (req, res) => {
       updateData.hourlySalary = salaryHourly;
     }
 
-    if (newId && newId !== id) {
-      const oldEmp = await prisma.employee.findUnique({ where: { id } });
-      if (!oldEmp) return res.status(404).json({ error: 'Employee not found' });
-      
-      // MongoDB IDs are immutable. Move the employee and relations atomically.
-      const newEmpData = { ...oldEmp, ...updateData, id: newId };
-      await prisma.$transaction(async (tx) => {
-        if (await tx.employee.findUnique({ where: { id: newId } })) {
-          throw new Error('Employee ID already exists');
-        }
-        // Release the unique email before creating the replacement record.
-        await tx.employee.update({ where: { id }, data: { email: require('crypto').randomUUID() + '@migration.invalid' } });
-        await tx.employee.create({ data: newEmpData });
-        for (const model of ['leaveRequest', 'attendance', 'activityLog', 'appActivity', 'liveTracking']) {
-          await tx[model].updateMany({ where: { employeeId: id }, data: { employeeId: newId } });
-        }
-        await tx.employee.delete({ where: { id } });
-      });
-      io.emit('data-update');
-      return res.json(newEmpData);
-    } else {
-      const employee = await prisma.employee.update({
-        where: { id: id },
-        data: updateData
-      });
-      io.emit('data-update');
-      return res.json(employee);
+          const trimmedNewId = typeof newId === 'string' ? newId.trim() : newId;
+          if (trimmedNewId && trimmedNewId !== id) {
+            let newEmpData = null;
+            const maxAttempts = 3;
+            for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+              try {
+                newEmpData = await prisma.$transaction(async (tx) => {
+                  const oldEmp = await tx.employee.findUnique({ where: { id } });
+                  if (!oldEmp) {
+                    const notFound = new Error('Employee not found');
+                    notFound.statusCode = 404;
+                    throw notFound;
+                  }
+                  if (await tx.employee.findUnique({ where: { id: trimmedNewId } })) {
+                    const exists = new Error('Employee ID already exists');
+                    exists.statusCode = 409;
+                    throw exists;
+                  }
+                  // MongoDB IDs are immutable. Release the unique email before creating the replacement record.
+                  const migrated = { ...oldEmp, ...updateData, id: trimmedNewId };
+                  await tx.employee.update({ where: { id }, data: { email: crypto.randomUUID() + '@migration.invalid' } });
+                  await tx.employee.create({ data: migrated });
+                  for (const model of ['leaveRequest', 'attendance', 'activityLog', 'appActivity', 'liveTracking']) {
+                    await tx[model].updateMany({ where: { employeeId: id }, data: { employeeId: trimmedNewId } });
+                  }
+                  await tx.employee.delete({ where: { id } });
+                  return migrated;
+                }, { maxWait: 10000, timeout: 30000 });
+                break;
+              } catch (txErr) {
+                if (txErr.code === 'P2034' && attempt < maxAttempts) {
+                  await new Promise(resolve => setTimeout(resolve, 150 * attempt));
+                  continue;
+                }
+                throw txErr;
+              }
     }
-  } catch (err) {
-    console.error('Error updating employee:', err);
-    res.status(500).json({ error: err.message || 'Failed to update employee' });
+    io.emit('data-update');
+    return res.json(newEmpData);
+  } else {
+    const employee = await prisma.employee.update({
+      where: { id: id },
+      data: updateData
+    });
+    io.emit('data-update');
+    return res.json(employee);
   }
+} catch (err) {
+  console.error('Error updating employee:', err);
+  res.status(err.statusCode || 500).json({ error: err.message || 'Failed to update employee' });
+}
 });
 
 // Lightweight fast-polling status check for instantaneous lockdown
@@ -521,10 +540,10 @@ app.get('/api/telemetry/status/:employeeId/:sessionId', async (req, res) => {
     if (!existingLive) return res.json({ forceLogout: false });
 
     const isHijacked = existingLive.activeSessionId && sessionId && sessionId !== 'null' && existingLive.activeSessionId !== sessionId;
-    
+
     // Strict enforcement: if the agent doesn't send a session ID but the DB has one, it's an old agent or unauthorized.
     const isOldAgent = existingLive.activeSessionId && (!sessionId || sessionId === 'null');
-    
+
     const isForced = existingLive.forceLogout;
 
     if (isHijacked || isForced || isOldAgent) {
@@ -544,7 +563,7 @@ app.post('/api/telemetry/heartbeat', async (req, res) => {
   try {
     // Check if a forced logout is pending or if the session is hijacked
     const existingLive = await prisma.liveTracking.findUnique({ where: { employeeId } });
-    
+
     // NEW SESSION HIJACK CHECK (Strict)
     if (existingLive && existingLive.activeSessionId && (!sessionId || existingLive.activeSessionId !== sessionId)) {
       console.log(`Session mismatch or missing for ${employeeId}. Forcing logout.`);
@@ -562,10 +581,10 @@ app.post('/api/telemetry/heartbeat', async (req, res) => {
 
     // 1. Log the activity
     await prisma.activityLog.create({
-      data: { 
-        employeeId, 
-        status, 
-        tempReason: status === 'TEMP_ACTIVE' ? reason : null 
+      data: {
+        employeeId,
+        status,
+        tempReason: status === 'TEMP_ACTIVE' ? reason : null
       }
     });
 
@@ -679,7 +698,7 @@ app.post('/api/telemetry/temp-work', async (req, res) => {
     const attendance = await prisma.attendance.findUnique({
       where: { employeeId_date: { employeeId, date: today } }
     });
-    
+
     if (attendance) {
       await prisma.attendance.update({
         where: { id: attendance.id },
@@ -699,7 +718,7 @@ app.post('/api/telemetry/temp-work', async (req, res) => {
 app.post('/api/telemetry/app', async (req, res) => {
   const { employeeId, appName, durationSec } = req.body;
   if (!employeeId || !appName || !durationSec) return res.status(400).json({ error: 'Missing data' });
-  
+
   const today = businessDate();
   try {
     const savedActivity = await prisma.appActivity.create({
@@ -710,10 +729,10 @@ app.post('/api/telemetry/app', async (req, res) => {
         durationSec
       }
     });
-    
+
     // Broadcast real-time update
     io.emit('app-activity-update', savedActivity);
-    
+
     res.json({ success: true });
   } catch (err) {
     console.error('App telemetry error', err);
@@ -726,7 +745,7 @@ app.get('/api/attendance/live', async (req, res) => {
   const today = businessDate();
   try {
     const employees = await prisma.employee.findMany();
-    
+
     // Get all attendances for today
     const attendances = await prisma.attendance.findMany({
       where: { date: today }
@@ -741,11 +760,11 @@ app.get('/api/attendance/live', async (req, res) => {
     // We need to fetch the actual status for those latest timestamps
     const activityStatuses = {};
     for (const act of latestActivities) {
-      if(act._max.timestamp) {
+      if (act._max.timestamp) {
         const fullAct = await prisma.activityLog.findFirst({
           where: { employeeId: act.employeeId, timestamp: act._max.timestamp }
         });
-        if(fullAct) {
+        if (fullAct) {
           // If the last activity was more than 3 minutes ago, assume OFFLINE (agent crashed/disconnected)
           const isStale = (new Date() - new Date(fullAct.timestamp)) > (3 * 60 * 1000);
           activityStatuses[act.employeeId] = isStale ? 'OFFLINE' : fullAct.status;
@@ -781,7 +800,7 @@ app.get('/api/attendance/employee/:id', async (req, res) => {
   try {
     const employee = await prisma.employee.findUnique({ where: { id } });
     if (!employee) return res.status(404).json({ error: 'Not found' });
-    
+
     const attendance = await prisma.attendance.findUnique({
       where: { employeeId_date: { employeeId: id, date: dateStr } }
     });
@@ -805,7 +824,7 @@ app.get('/api/attendance/employee/:id', async (req, res) => {
     // Filter consecutive duplicate statuses to build a clean timeline
     const timeline = [];
     let lastStatus = null;
-    
+
     // Because it's inverted (newest first), we only push when it differs from the *previous* (which is chronologically next)
     for (const act of activities) {
       if (act.status !== lastStatus) {
@@ -849,10 +868,10 @@ app.get('/api/attendance/daily', async (req, res) => {
       s.setUTCHours(12, 0, 0, 0); // Shift to middle of day to ignore UTC offset bugs
       const e = new Date(leave.endDate);
       e.setUTCHours(12, 0, 0, 0);
-      
+
       const target = new Date(dateStr);
       target.setUTCHours(12, 0, 0, 0);
-      
+
       return s <= target && e >= target;
     };
 
@@ -978,7 +997,7 @@ app.get('/api/salary/monthly', async (req, res) => {
 
     const report = employees.map(emp => {
       const empAttendances = attendances.filter(a => a.employeeId === emp.id);
-      
+
       const daysPresent = empAttendances.filter(a => (a.totalMinutes || 0) >= 60).length;
       const reqNotMetDays = empAttendances.filter(a => (a.totalMinutes || 0) >= 60 && (a.totalMinutes || 0) < 420).length;
       const daysAbsent = Math.max(0, totalDaysToCount - daysPresent);
@@ -996,14 +1015,14 @@ app.get('/api/salary/monthly', async (req, res) => {
 
       const totalMinutes = empAttendances.reduce((acc, curr) => acc + (curr.totalMinutes || 0), 0);
       const hoursActive = Number((totalMinutes / 60).toFixed(1));
-      
+
       const monthlySalary = emp.monthlySalary || 0;
       const dailySalary = emp.dailySalary || (monthlySalary ? Number((monthlySalary / 24).toFixed(2)) : 0);
       const hourlySalary = emp.hourlySalary || (dailySalary ? Number((dailySalary / 8).toFixed(2)) : (monthlySalary ? Number(((monthlySalary / 24) / 8).toFixed(2)) : 0));
-      
+
       // Salary Acquired = (Monthly Salary * Total Present Days Inc. Sundays) / Total Days in Month
       // Formula: (Col 10 * Col 6) / Col 2
-      const salaryAcquired = totalDaysToCount > 0 
+      const salaryAcquired = totalDaysToCount > 0
         ? Number(((monthlySalary * totalPresentDaysIncSundays) / totalDaysToCount).toFixed(2))
         : 0;
 
@@ -1089,16 +1108,16 @@ app.post('/api/employees/update-password', async (req, res) => {
   try {
     const employee = await findEmployeeCaseInsensitive(employeeId);
     if (!employee) return res.status(404).json({ error: 'Employee not found' });
-    
+
     if (employee.password !== oldPassword) {
       return res.status(401).json({ error: 'Incorrect old password' });
     }
-    
+
     await prisma.employee.update({
       where: { id: employee.id },
       data: { password: newPassword }
     });
-    
+
     res.json({ message: 'Password updated successfully' });
   } catch (err) {
     console.error(err);
