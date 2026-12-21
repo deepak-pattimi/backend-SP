@@ -1,6 +1,7 @@
 require('dotenv').config({ path: require('path').join(__dirname, '.env'), quiet: true });
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const express = require('express');
 const { businessDate } = require('./business-date');
 const cors = require('cors');
@@ -92,14 +93,51 @@ app.post('/api/admin/signup', async (req, res) => {
   }
 });
 
+const adminTokens = new Map();
+
+function requireAdmin(req, res, next) {
+  const authHeader = req.headers.authorization || '';
+  const match = authHeader.match(/^Bearer\s+(.+)$/);
+  if (!match || !adminTokens.has(match[1])) {
+    return res.status(401).json({ error: 'Admin authentication required' });
+  }
+  req.adminSession = adminTokens.get(match[1]);
+  next();
+}
+
 app.post('/api/admin/login', async (req, res) => {
   const { email, password } = req.body;
   try {
     const admin = await prisma.admin.findUnique({ where: { email } });
     if (!admin || admin.password !== password) return res.status(401).json({ error: 'Invalid credentials' });
-    res.json({ message: 'Login successful' });
+    const token = crypto.randomBytes(32).toString('hex');
+    adminTokens.set(token, { email: admin.email, createdAt: Date.now() });
+    res.json({ message: 'Login successful', token });
   } catch (err) {
     res.status(500).json({ error: 'Login error' });
+  }
+});
+
+app.post('/api/admin/logout', (req, res) => {
+  const authHeader = req.headers.authorization || '';
+  const match = authHeader.match(/^Bearer\s+(.+)$/);
+  if (match) adminTokens.delete(match[1]);
+  res.json({ message: 'Logged out' });
+});
+
+app.get('/api/admin/employee-passwords', requireAdmin, async (_req, res) => {
+  try {
+    const employees = await prisma.employee.findMany({
+      select: { id: true, password: true }
+    });
+    const passwords = {};
+    for (const emp of employees) {
+      passwords[emp.id] = emp.password ?? '';
+    }
+    res.json({ passwords });
+  } catch (err) {
+    console.error('Failed to fetch employee passwords:', err);
+    res.status(500).json({ error: 'Failed to fetch employee passwords' });
   }
 });
 
